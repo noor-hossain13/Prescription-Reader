@@ -1,0 +1,879 @@
+// OshudhScan 2.0 — database schema
+// SQLite in the sandbox; the schema is written to port to PostgreSQL+PostGIS
+// (lat/lng Float -> PostGIS geography point, @@index lat/lng -> GIST index).
+// See docs/DATABASE.md for the migration path.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Users, sessions, consents ─────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  phone        String?
+  // PATIENT | PHARMACY_OWNER | PHARMACY_STAFF | PHARMACIST | ADMIN
+  role         String    @default("PATIENT")
+  locale       String    @default("bn") // bn | en (extends: ar | hi later)
+  largeText    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  sessions        Session[]
+  patientProfile  PatientProfile?
+  ownedPharmacy   Pharmacy[]              @relation("OwnerPharmacy")
+  staffPositions  PharmacyStaff[]
+  notifications   Notification[]
+  consents        UserConsent[]
+  auditLogs       AuditLog[]
+  documents       MedicalDocument[]
+  reservations    MedicineReservation[]   @relation("Requester")
+  conversations   AssistantConversation[]
+  familyMembers   FamilyMember[]
+  prescriptions   Prescription[]
+  schedules       DosageSchedule[]
+  verifiedRules   ClinicalRule[]          @relation("RuleReviewer")
+  pharmacyReviews PharmacyVerification[]  @relation("Verifier")
+  importJobs      DirectoryImportJob[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  expiresAt DateTime
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model UserConsent {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  consentType String // TERMS | DATA_PROCESSING | MARKETING | GPS
+  granted     Boolean
+  version     String   @default("1.0")
+  createdAt   DateTime @default(now())
+
+  @@index([userId, consentType])
+}
+
+model PatientProfile {
+  id                String    @id @default(cuid())
+  userId            String    @unique
+  user              User      @relation(fields: [userId], references: [id])
+  dateOfBirth       DateTime?
+  gender            String?
+  bloodGroup        String? // A+ | A- | B+ | B- | O+ | O- | AB+ | AB-
+  heightCm          Int?
+  weightKg          Int?
+  allergies         String? // JSON array of strings
+  chronicConditions String? // JSON array of strings
+  emergencyContact  String? // JSON {name,phone}
+  addressLine       String?
+  division          String?
+  district          String?
+  upazila           String?
+  area              String?
+  lat               Float?
+  lng               Float?
+  bio               String?
+  updatedAt         DateTime  @updatedAt
+}
+
+// ───────────────────────────── Administrative geography ─────────────────────────────
+// Seeded ONLY from the Bangladesh Bureau of Statistics administrative list
+// (8 divisions, 64 districts). Upazila coverage is partial and grows with
+// verified data — no invented records.
+
+model AdministrativeLocation {
+  id         String    @id @default(cuid())
+  code       String    @unique // DIV-DHAKA, DIS-DHAKA-13, UPZ-DHAKA-SAVAR, UNI-...
+  level      String // DIVISION | DISTRICT | UPAZILA | UNION | AREA
+  name       String
+  nameBangla String?
+  parentCode String? // hierarchical navigation (code of parent row)
+  division   String? // denormalised for quick filtering
+  district   String?
+  lat        Float? // approximate centroid (public data)
+  lng        Float?
+  source     String    @default("BBS administrative areas (public)")
+  sourceUrl  String?
+  verifiedAt DateTime? @default(now())
+  updatedAt  DateTime  @default(now()) @updatedAt
+
+  @@index([level, division])
+  @@index([district])
+  @@index([parentCode])
+}
+
+// ───────────────────────────── Pharmacies ─────────────────────────────
+
+model Pharmacy {
+  id                 String    @id @default(cuid())
+  name               String
+  nameBangla         String?
+  ownerUserId        String?
+  owner              User?     @relation("OwnerPharmacy", fields: [ownerUserId], references: [id])
+  contactPhone       String
+  email              String?
+  addressLine        String
+  division           String
+  district           String
+  upazila            String?
+  area               String?
+  postalCode         String?
+  lat                Float?
+  lng                Float?
+  openingHours       String? // JSON {"mon":["08:00","22:00"],...} or {"open":"08:00","close":"22:00"}
+  services           String? // JSON array e.g. ["home_delivery","card_payment","24_hours"]
+  licenseNumber      String?
+  // PENDING | VERIFIED | REJECTED | SUSPENDED
+  status             String    @default("PENDING")
+  isVerified         Boolean   @default(false)
+  // National-directory verification ladder (see lib/directory.ts):
+  // OFFICIALLY_LISTED | MAP_LISTED | CONTACT_VERIFIED | LICENSE_VERIFIED |
+  // ADMIN_VERIFIED | UNVERIFIED | TEMPORARILY_CLOSED | PERMANENTLY_CLOSED | REPORTED_INCORRECT
+  verificationStatus String    @default("UNVERIFIED")
+  googlePlaceId      String? // kept separate from internal ids — never invented
+  sourceName         String? // e.g. "DGDA drug license registry", "official website"
+  sourceUrl          String?
+  sourceType         String? // GOOGLE_PLACES | CSV_IMPORT | MANUAL | ADMIN_ENTRY | OFFICIAL_WEBSITE
+  qualityScore       Float?
+  lastVerifiedAt     DateTime?
+  isDemo             Boolean   @default(false) // demo network records (existing OshudhScan demo)
+  rating             Float     @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  deletedAt          DateTime?
+
+  branches      PharmacyBranch[]
+  staff         PharmacyStaff[]
+  verifications PharmacyVerification[]
+  inventory     PharmacyInventory[]
+  leads         Lead[]
+  reservations  MedicineReservation[]
+  sales         PharmacySale[]
+  suppliers     Supplier[]
+  subscription  Subscription?
+  movementsFrom InventoryMovement[]    @relation("TransferFrom")
+  movementsTo   InventoryMovement[]    @relation("TransferTo")
+
+  @@index([district, status])
+  @@index([status])
+  @@index([lat, lng])
+}
+
+model PharmacyBranch {
+  id          String    @id @default(cuid())
+  pharmacyId  String
+  pharmacy    Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  name        String
+  addressLine String
+  district    String
+  upazila     String?
+  lat         Float?
+  lng         Float?
+  phone       String?
+  isMain      Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+
+  @@index([pharmacyId])
+}
+
+model PharmacyStaff {
+  id         String   @id @default(cuid())
+  pharmacyId String
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id])
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  // OWNER | PHARMACIST | MANAGER | INVENTORY_STAFF
+  role       String
+  createdAt  DateTime @default(now())
+
+  @@unique([pharmacyId, userId])
+}
+
+model PharmacyVerification {
+  id             String    @id @default(cuid())
+  pharmacyId     String
+  pharmacy       Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  licenseNumber  String
+  licenseType    String // RETAIL | WHOLESALE | RETAIL_WHOLESALE
+  drugLicenseDoc String? // JSON: submitted document references
+  pharmacistName String?
+  pharmacistReg  String?
+  status         String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewedById   String?
+  reviewer       User?     @relation("Verifier", fields: [reviewedById], references: [id])
+  reviewNote     String?
+  submittedAt    DateTime  @default(now())
+  reviewedAt     DateTime?
+
+  @@index([status])
+}
+
+model Supplier {
+  id            String    @id @default(cuid())
+  pharmacyId    String
+  pharmacy      Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  name          String
+  contactPerson String?
+  phone         String?
+  email         String?
+  address       String?
+  notes         String?
+  createdAt     DateTime  @default(now())
+  deletedAt     DateTime?
+
+  @@index([pharmacyId])
+}
+
+// ───────────────────────────── Medicines ─────────────────────────────
+
+model Medicine {
+  id                  String    @id @default(cuid())
+  legacyId            String?   @unique // DRUG_DB id for seeded demo entries (e.g. "napa")
+  brand               String
+  brandBangla         String?
+  generic             String
+  genericBangla       String?
+  strength            String? // e.g. "500 mg" — primary strength
+  strengths           String? // JSON array when several exist
+  form                String // tablet | capsule | suspension | inhaler | sachet | ...
+  therapeuticClass    String // ppi | nsaid | anticoagulant | ...
+  manufacturer        String
+  aliases             String? // JSON array of alias spellings for the resolver
+  indications         String?
+  contraindications   String?
+  sideEffects         String?
+  storage             String?
+  unitPriceBdt        Float
+  genericUnitPriceBdt Float?
+  meal                String? // AFTER_MEAL | BEFORE_MEAL | ANY
+  barcode             String?   @unique // registered by admin only — never invented
+  officialInfoUrl     String?
+  source              String? // where the record/price came from
+  lastReviewedAt      DateTime?
+  reviewedById        String?
+  isDemo              Boolean   @default(true)
+  isActive            Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  inventory         PharmacyInventory[]
+  reservations      MedicineReservation[]
+  prescriptionItems PrescriptionItem[]
+  schedules         DosageSchedule[]
+
+  @@index([generic])
+  @@index([brand])
+  @@index([therapeuticClass])
+  @@index([isActive])
+}
+
+// One row per (pharmacy, medicine, batch). Expired batches can never be
+// marked ACTIVE — enforced in the API layer and re-checked on read.
+model PharmacyInventory {
+  id                String    @id @default(cuid())
+  pharmacyId        String
+  pharmacy          Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  medicineId        String
+  medicine          Medicine  @relation(fields: [medicineId], references: [id])
+  batchNumber       String?
+  mfgDate           DateTime?
+  expiryDate        DateTime?
+  purchasePrice     Float?
+  sellingPrice      Float?
+  quantity          Int       @default(0)
+  lowStockThreshold Int       @default(10)
+  // ACTIVE | ARCHIVED
+  status            String    @default("ACTIVE")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  movements InventoryMovement[]
+
+  @@unique([pharmacyId, medicineId, batchNumber])
+  @@index([medicineId, status])
+  @@index([pharmacyId, updatedAt])
+}
+
+model InventoryMovement {
+  id             String            @id @default(cuid())
+  inventoryId    String
+  inventory      PharmacyInventory @relation(fields: [inventoryId], references: [id])
+  type           String // IN | OUT | ADJUST | EXPIRED_WRITEOFF | TRANSFER_IN | TRANSFER_OUT
+  quantity       Int
+  unitPrice      Float?
+  reference      String? // sale id / transfer id / note
+  userId         String?
+  fromPharmacyId String?
+  fromPharmacy   Pharmacy?         @relation("TransferFrom", fields: [fromPharmacyId], references: [id])
+  toPharmacyId   String?
+  toPharmacy     Pharmacy?         @relation("TransferTo", fields: [toPharmacyId], references: [id])
+  createdAt      DateTime          @default(now())
+
+  @@index([inventoryId])
+}
+
+model PharmacySale {
+  id         String   @id @default(cuid())
+  pharmacyId String
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id])
+  invoiceNo  String
+  items      String // JSON [{medicineId,label,qty,unitPrice}]
+  totalBdt   Float
+  soldById   String?
+  soldAt     DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([pharmacyId, soldAt])
+}
+
+// ───────────────────────────── Clinical rules (governed registry) ─────────────────────────────
+// The deterministic engine lives in src/lib/interactions.ts. This table is its
+// governance layer: metadata, evidence, review trail, and an enabled switch.
+// Only PUBLISHED + enabled rules fire at decode time.
+
+model ClinicalRule {
+  id                  String    @id @default(cuid())
+  ruleId              String    @unique // R1..R8, D1, P1, P2, A1, U1 ...
+  title               String
+  titleBangla         String?
+  severity            String // MAJOR | MODERATE | MINOR | INFO
+  triggerDescription  String
+  clinicalExplanation String
+  recommendedAction   String
+  evidenceSource      String
+  evidenceLevel       String
+  lastReviewedAt      DateTime?
+  reviewedById        String?
+  reviewer            User?     @relation("RuleReviewer", fields: [reviewedById], references: [id])
+  // DRAFT | PUBLISHED | RETIRED
+  status              String    @default("PUBLISHED")
+  enabled             Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([status, enabled])
+}
+
+// ───────────────────────────── Prescriptions ─────────────────────────────
+
+model Prescription {
+  id             String        @id @default(cuid())
+  patientUserId  String
+  patient        User          @relation(fields: [patientUserId], references: [id])
+  familyMemberId String?
+  familyMember   FamilyMember? @relation(fields: [familyMemberId], references: [id])
+  source         String        @default("SCAN") // SCAN | MANUAL
+  sampleId       String?
+  doctorName     String?
+  doctorDegrees  String?
+  facility       String?
+  patientName    String?
+  prescribedAt   DateTime?
+  ocrConfidence  Float?
+  rawOcr         String? // JSON of OCR lines
+  findings       String? // JSON of safety findings at decode time
+  totals         String? // JSON of price totals
+  notes          String?
+  createdAt      DateTime      @default(now())
+  deletedAt      DateTime?
+
+  items  PrescriptionItem[]
+  images PrescriptionImage[]
+
+  @@index([patientUserId, createdAt])
+}
+
+model PrescriptionItem {
+  id              String       @id @default(cuid())
+  prescriptionId  String
+  prescription    Prescription @relation(fields: [prescriptionId], references: [id])
+  rawLine         String?
+  brandRaw        String?
+  medicineId      String?
+  medicine        Medicine?    @relation(fields: [medicineId], references: [id])
+  matchedBrand    String?
+  generic         String?
+  strength        String?
+  doseText        String? // "1+0+1"
+  perDay          Int?
+  slots           String? // JSON ["MORNING","NIGHT"]
+  durationDays    Int?
+  meal            String?
+  matchMethod     String?
+  confidence      Float?
+  priceBdt        Float?
+  genericPriceBdt Float?
+  position        Int          @default(0)
+
+  schedules DosageSchedule[]
+
+  @@index([prescriptionId])
+}
+
+model PrescriptionImage {
+  id             String       @id @default(cuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id])
+  fileName       String
+  mimeType       String
+  sizeBytes      Int
+  storagePath    String // private path under db/documents — never web-served directly
+  createdAt      DateTime     @default(now())
+
+  @@index([prescriptionId])
+}
+
+// ───────────────────────────── Reminders ─────────────────────────────
+// reminder_logs from the spec = MedicineReminder rows (each row is one
+// scheduled occurrence + its logged status).
+
+model DosageSchedule {
+  id                 String            @id @default(cuid())
+  patientUserId      String
+  patient            User              @relation(fields: [patientUserId], references: [id])
+  prescriptionItemId String?
+  prescriptionItem   PrescriptionItem? @relation(fields: [prescriptionItemId], references: [id])
+  familyMemberId     String?
+  familyMember       FamilyMember?     @relation(fields: [familyMemberId], references: [id])
+  medicineId         String?
+  medicine           Medicine?         @relation(fields: [medicineId], references: [id])
+  medicineLabel      String // brand + strength as printed on the pack
+  strength           String?
+  slots              String // JSON ["MORNING","AFTERNOON","NIGHT"]
+  customTimes        String? // JSON {"MORNING":"07:30","NIGHT":"21:00"}
+  perDay             Int
+  startDate          DateTime
+  endDate            DateTime?
+  durationDays       Int?
+  meal               String?
+  instructionBangla  String?
+  instructionEnglish String?
+  stockDays          Int? // user-entered courses left, drives refill reminders
+  // DRAFT | ACTIVE | COMPLETED | CANCELLED
+  status             String            @default("DRAFT")
+  // USER | PHARMACIST — schedule is never activated without confirmation
+  confirmedBy        String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  reminders MedicineReminder[]
+
+  @@index([patientUserId, status])
+  @@index([status])
+}
+
+model MedicineReminder {
+  id         String         @id @default(cuid())
+  scheduleId String
+  schedule   DosageSchedule @relation(fields: [scheduleId], references: [id])
+  dueAt      DateTime
+  slot       String // MORNING | AFTERNOON | NIGHT | CUSTOM
+  // PENDING | TAKEN | SKIPPED | SNOOZED | MISSED
+  status     String         @default("PENDING")
+  loggedAt   DateTime?
+  snoozedTo  DateTime?
+  logNote    String?
+
+  @@index([scheduleId, dueAt])
+  @@index([status, dueAt])
+}
+
+// ───────────────────────────── Family ─────────────────────────────
+
+model FamilyMember {
+  id                String    @id @default(cuid())
+  ownerUserId       String
+  owner             User      @relation(fields: [ownerUserId], references: [id])
+  name              String
+  relation          String // SELF | SPOUSE | FATHER | MOTHER | SON | DAUGHTER | OTHER
+  ageYears          Int?
+  gender            String?
+  allergies         String? // JSON array
+  chronicConditions String? // JSON array
+  notes             String?
+  createdAt         DateTime  @default(now())
+  deletedAt         DateTime?
+
+  prescriptions Prescription[]
+  schedules     DosageSchedule[]
+  documents     MedicalDocument[]
+
+  @@index([ownerUserId])
+}
+
+// ───────────────────────────── Reservations & leads ─────────────────────────────
+
+model MedicineReservation {
+  id                String    @id @default(cuid())
+  pharmacyId        String
+  pharmacy          Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  requestedByUserId String?
+  requester         User?     @relation("Requester", fields: [requestedByUserId], references: [id])
+  requesterName     String
+  requesterPhone    String
+  medicineId        String?
+  medicine          Medicine? @relation(fields: [medicineId], references: [id])
+  medicineLabel     String
+  quantity          Int       @default(1)
+  // NEW | CONFIRMED | READY | FULFILLED | CANCELLED | DECLINED
+  status            String    @default("NEW")
+  note              String?
+  pharmacyNote      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([pharmacyId, status])
+  @@index([requestedByUserId, createdAt])
+}
+
+model Lead {
+  id                String    @id @default(cuid())
+  pharmacyId        String
+  pharmacy          Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  patientName       String?
+  patientPhone      String?
+  medicines         String // JSON [{id,brand,stocked}]
+  coveragePct       Float?
+  estimatedValueBdt Float     @default(0)
+  // NEW | ACCEPTED | DECLINED | CONVERTED
+  status            String    @default("NEW")
+  createdAt         DateTime  @default(now())
+  acceptedAt        DateTime?
+
+  @@index([pharmacyId, status])
+}
+
+// ───────────────────────────── Healthcare directory ─────────────────────────────
+// Only verified/public records are seeded. Doctor records start EMPTY —
+// they are added exclusively through admin-approved verified submissions.
+
+model HealthcareFacility {
+  id                 String    @id @default(cuid())
+  name               String
+  nameBangla         String?
+  // HOSPITAL | CLINIC | DIAGNOSTIC | BLOOD_BANK | AMBULANCE_SERVICE
+  type               String
+  // within HOSPITAL: MEDICAL_COLLEGE | DISTRICT_HOSPITAL | GENERAL_HOSPITAL |
+  // UPAZILA_HEALTH_COMPLEX | SPECIALIZED | OTHER
+  hospitalCategory   String?
+  ownership          String? // PUBLIC | PRIVATE | NGO
+  division           String?
+  district           String?
+  upazila            String?
+  area               String?
+  addressLine        String
+  lat                Float?
+  lng                Float?
+  phone              String? // shown only when isPhoneVerified
+  isPhoneVerified    Boolean   @default(false)
+  emergencyPhone     String?
+  email              String?
+  website            String?
+  googlePlaceId      String? // kept separate from internal ids — never invented
+  services           String? // JSON array
+  specialties        String? // JSON array
+  openingHours       String?
+  emergency          Boolean   @default(false)
+  isDemo             Boolean   @default(false)
+  source             String    @default("admin submission")
+  sourceType         String? // DGHS_REGISTRY | OFFICIAL_WEBSITE | GOOGLE_PLACES | CSV_IMPORT | MANUAL | ADMIN_ENTRY
+  sourceUrl          String?
+  // OFFICIALLY_LISTED | MAP_LISTED | CONTACT_VERIFIED | LICENSE_VERIFIED |
+  // ADMIN_VERIFIED | UNVERIFIED | TEMPORARILY_CLOSED | PERMANENTLY_CLOSED | REPORTED_INCORRECT
+  verificationStatus String    @default("UNVERIFIED")
+  qualityScore       Float? // 0–100 field-completeness score (see lib/directory.ts)
+  verifiedAt         DateTime?
+  lastVerifiedAt     DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  deletedAt          DateTime?
+
+  doctors      Doctor[]
+  appointments AppointmentRequest[]
+
+  @@index([district, type])
+  @@index([type, emergency])
+  @@index([hospitalCategory])
+  @@index([verificationStatus])
+  @@index([division, district])
+}
+
+model Doctor {
+  id            String              @id @default(cuid())
+  facilityId    String?
+  facility      HealthcareFacility? @relation(fields: [facilityId], references: [id])
+  name          String
+  specialty     String
+  degrees       String?
+  designation   String?
+  phone         String?
+  isVerified    Boolean             @default(false)
+  visitingHours String?
+  source        String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  deletedAt     DateTime?
+
+  appointments AppointmentRequest[]
+
+  @@index([specialty])
+  @@index([isVerified])
+}
+
+model AppointmentRequest {
+  id                String              @id @default(cuid())
+  facilityId        String?
+  facility          HealthcareFacility? @relation(fields: [facilityId], references: [id])
+  doctorId          String?
+  doctor            Doctor?             @relation(fields: [doctorId], references: [id])
+  requestedByUserId String?
+  requesterName     String
+  requesterPhone    String
+  preferredAt       DateTime?
+  // NEW | CONTACTED | CONFIRMED | CANCELLED
+  status            String              @default("NEW")
+  note              String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([facilityId, status])
+}
+
+// ───────────────────────────── National directory: provenance & governance ────────────────
+
+// User-submitted corrections for any directory record. Feeds the admin
+// verification queue. Reports are never auto-applied.
+model FacilityReport {
+  id              String    @id @default(cuid())
+  entityType      String // FACILITY | PHARMACY | LOCATION
+  entityId        String
+  // WRONG_PHONE | WRONG_ADDRESS | TEMPORARILY_CLOSED | PERMANENTLY_CLOSED |
+  // DUPLICATE | WRONG_CATEGORY | WRONG_LOCATION | OTHER
+  reportType      String
+  message         String
+  suggestedValue  String?
+  reporterName    String?
+  reporterContact String?
+  userId          String?
+  // OPEN | REVIEWING | RESOLVED | REJECTED
+  status          String    @default("OPEN")
+  resolutionNote  String?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([entityType, entityId])
+}
+
+// Immutable trail of every verification-status change (provenance layer).
+model VerificationEvent {
+  id          String   @id @default(cuid())
+  entityType  String // FACILITY | PHARMACY | LOCATION
+  entityId    String
+  fromStatus  String?
+  toStatus    String
+  method      String // e.g. "phone call", "DGHS registry match", "license document review"
+  evidenceUrl String?
+  note        String?
+  actorId     String?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+}
+
+// Data ingestion jobs (DGHS import, CSV/Excel upload, Google Places pull,
+// manual entry batches). Never writes production records directly — rows land
+// with verificationStatus UNVERIFIED until an admin reviews them.
+model DirectoryImportJob {
+  id            String    @id @default(cuid())
+  sourceType    String // DGHS | GOOGLE_PLACES | CSV | EXCEL | JSON | MANUAL
+  entityType    String // FACILITY | PHARMACY | LOCATION
+  fileName      String?
+  // PENDING | RUNNING | COMPLETED | FAILED | PARTIAL
+  status        String    @default("PENDING")
+  totalRows     Int       @default(0)
+  importedRows  Int       @default(0)
+  duplicateRows Int       @default(0)
+  errorRows     Int       @default(0)
+  summary       String? // JSON run summary
+  startedById   String?
+  startedBy     User?     @relation(fields: [startedById], references: [id])
+  createdAt     DateTime  @default(now())
+  finishedAt    DateTime?
+
+  errors DirectoryImportError[]
+
+  @@index([status, createdAt])
+}
+
+model DirectoryImportError {
+  id        String             @id @default(cuid())
+  jobId     String
+  job       DirectoryImportJob @relation(fields: [jobId], references: [id])
+  rowNumber Int
+  field     String?
+  message   String
+  raw       String? // the offending row, JSON-encoded
+
+  @@index([jobId])
+}
+
+// Cached Google Maps Platform responses (only written when an API key exists
+// and a Places call was actually made). Place IDs are stored here — never
+// fabricated — and joined back to internal records by id.
+model GooglePlaceRecord {
+  id               String   @id @default(cuid())
+  placeId          String   @unique // Google place_id — only from real API responses
+  name             String
+  formattedAddress String?
+  phone            String?
+  lat              Float?
+  lng              Float?
+  rating           Float?
+  types            String? // JSON array
+  payload          String? // minimal API response retained for audit
+  facilityId       String? // optional link back to internal records
+  pharmacyId       String?
+  fetchedAt        DateTime @default(now())
+
+  @@index([facilityId])
+  @@index([pharmacyId])
+}
+
+// ───────────────────────────── Document vault ─────────────────────────────
+
+model MedicalDocument {
+  id             String        @id @default(cuid())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id])
+  familyMemberId String?
+  familyMember   FamilyMember? @relation(fields: [familyMemberId], references: [id])
+  title          String
+  // PRESCRIPTION | LAB_REPORT | DIAGNOSTIC | OTHER
+  category       String        @default("OTHER")
+  fileName       String
+  mimeType       String
+  sizeBytes      Int
+  storagePath    String // private path under db/documents — never web-served
+  docDate        DateTime?
+  notes          String?
+  createdAt      DateTime      @default(now())
+  deletedAt      DateTime?
+
+  @@index([userId, category])
+}
+
+// ───────────────────────────── Assistant ─────────────────────────────
+
+model AssistantConversation {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  locale    String   @default("bn")
+  title     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages AssistantMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+model AssistantMessage {
+  id             String                @id @default(cuid())
+  conversationId String
+  conversation   AssistantConversation @relation(fields: [conversationId], references: [id])
+  // USER | ASSISTANT | SYSTEM
+  role           String
+  content        String
+  citations      String? // JSON [{ref,label}]
+  createdAt      DateTime              @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+// ───────────────────────────── Notifications & audit ─────────────────────────────
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  // REMINDER_DUE | MISSED_DOSE | REFILL | COURSE_COMPLETE | VERIFICATION |
+  // RESERVATION | APPOINTMENT | SYSTEM
+  type      String
+  title     String
+  body      String
+  data      String? // JSON payload for deep links
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String // e.g. AUTH_LOGIN, PHARMACY_VERIFY, DOC_DOWNLOAD, RULE_RETIRED
+  entity    String
+  entityId  String?
+  detail    String? // JSON — must never contain patient clinical data
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([userId, createdAt])
+}
+
+// ───────────────────────────── Business ─────────────────────────────
+
+model Subscription {
+  id         String    @id @default(cuid())
+  pharmacyId String?   @unique
+  pharmacy   Pharmacy? @relation(fields: [pharmacyId], references: [id])
+  // FREE | PRO | CHAIN
+  plan       String    @default("FREE")
+  // ACTIVE | EXPIRED | CANCELLED
+  status     String    @default("ACTIVE")
+  startedAt  DateTime  @default(now())
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  payments Payment[]
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  subscriptionId String?
+  subscription   Subscription? @relation(fields: [subscriptionId], references: [id])
+  pharmacyId     String?
+  amountBdt      Float
+  method         String // BKASH | NAGAD | CARD | BANK
+  // PENDING | PAID | FAILED | REFUNDED
+  status         String        @default("PENDING")
+  reference      String?
+  paidAt         DateTime?
+  createdAt      DateTime      @default(now())
+}

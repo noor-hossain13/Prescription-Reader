@@ -1,0 +1,66 @@
+OshudhScan — Full Project Export (v4 — PREMIUM LIGHT/DARK REDESIGN)
+Build date: 2026-12-01
+Exported from the latest working state of the project.
+
+WHAT IS NEW IN v4 (premium theme system, zero functionality changes):
+- DUAL THEMES: Premium Dark Mode + Elegant Light Mode, one shared design
+  system. Every page, card, table, chart, modal, dropdown and nav adapts.
+- DARK MODE palette (Linear/Vercel-inspired, never pure black):
+  Background #080B14 · Secondary #0D1220 · Sidebar #0A0F1C
+  Card #111827 · Elevated #172033 · Hover #1E293B
+  Primary #6366F1 · Secondary Blue #3B82F6 · Accent Cyan #22D3EE
+  Text #F8FAFC / #CBD5E1 / #94A3B8 · Border #263247 / Active #475569
+  Success #22C55E · Warning #FBBF24 · Error #F87171 · Info #38BDF8
+- LIGHT MODE palette (clean, minimal, professional):
+  Background #F8FAFC · Secondary #F1F5F9 · Cards #FFFFFF
+  Primary #4F46E5 · Secondary Blue #2563EB · Accent Teal #0D9488
+  Text #0F172A / #475569 / #64748B · Border #E2E8F0 / Active #94A3B8
+  Success #15803D · Warning #B45309 · Error #DC2626 · Info #0284C7
+- THEME SWITCHING (Light / Dark / System):
+  · Toggle button in the header (Sun / Moon / Laptop icon, one tap cycles)
+  · Appearance section in Settings with a 3-way segmented control
+  · Preference persisted in localStorage ("oshudh.theme"), restored on reload
+  · "System" follows the OS and reacts live to OS scheme changes
+  · No flash of the wrong theme on load (pre-paint inline script)
+  · Smooth, subtle cross-fade on manual switches; skipped for
+    prefers-reduced-motion users
+- TYPOGRAPHY: Inter (body) + Plus Jakarta Sans (display headings),
+  unified scale, tabular numerals for stats. Bangla text keeps
+  Noto Sans Bengali; the handwritten prescription keeps Caveat.
+- SEMANTIC TOKEN SYSTEM: ~400 hardcoded palette classes across 22+
+  components were migrated to theme-adaptive tokens (bg-success,
+  text-error, border-warning-line, bg-info-soft, bg-teal, …) defined in
+  src/app/globals.css. Safety severities (major/moderate/minor), stock
+  states and verification badges keep their meaning in BOTH themes and
+  never rely on color alone (icons + labels everywhere).
+- CHARTS: Pricing projection (Recharts) and Admin usage bars + Knowledge
+  graph SVG now use CSS variables — readable in both themes.
+- ACCESSIBILITY: visible focus rings, semantic HTML kept, reduced-motion
+  support, WCAG-checked contrast for text and status chips in both themes.
+
+WHAT IS NEW IN v3 (still included, superseded palette-wise):
+- Header capped at 56px; mobile menu panel capped at 45vh with internal
+  scroll; ChatGPT-style icon navigation; nationwide 8-division dataset.
+
+HOW TO VERIFY YOU HAVE v4
+- VERSION.txt exists at the project root and says v4.
+- src/app/globals.css contains "--color-error-fg" and "#080B14".
+- src/components/theme-provider.tsx exists.
+- src/app/page.tsx contains both "max-h-[45vh]" and "ThemeToggle".
+
+RUN LOCALLY (VS Code terminal):
+  npm install
+  npx prisma generate
+  npm run dev            → http://localhost:3000
+  (Windows PowerShell: if `next dev` piping complains, run `npx next dev`)
+  Hard-refresh once (Ctrl+Shift+R) if an old look is cached.
+
+DEMO SIGN-IN
+  Patient: patient@oshudhscan.com / Patient#2026
+  Admin:   admin@oshudhscan.com / Admin#2026
+
+QA STATUS AT EXPORT
+  TypeScript: clean · ESLint: clean · Unit tests: 63/63 passed
+  Production build: successful · i18n en/bn key parity: 63/63 checks green
+  Browser audit: every view in both themes at 1440/1100/375 widths,
+  no horizontal overflow, no console errors, theme persistence verified.

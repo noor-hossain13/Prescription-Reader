@@ -1,0 +1,11 @@
+import { readFile, writeFile } from 'fs/promises';
+const pcm = await readFile('/tmp/vision-test/tts-test.mp3');
+const SAMPLE_RATE = 24000, CHANNELS = 1, BITS = 16;
+const header = Buffer.alloc(44);
+header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVE', 8);
+header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20);
+header.writeUInt16LE(CHANNELS, 22); header.writeUInt32LE(SAMPLE_RATE, 24);
+header.writeUInt32LE(SAMPLE_RATE * CHANNELS * BITS / 8, 28); header.writeUInt16LE(CHANNELS * BITS / 8, 32);
+header.writeUInt16LE(BITS, 34); header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
+await writeFile('/tmp/vision-test/tts-test.wav', Buffer.concat([header, pcm]));
+console.log('wav written');
