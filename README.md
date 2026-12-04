@@ -103,7 +103,11 @@ public/screenshots/   README screenshots
 
 ## Team
 
-Built by **The Innovators** — a four-member hackathon team.
+Built by team **The Innovators**\
+Team Leader & Architect: Noor Hossain\
+Designer: Bijoy Kumar Ray\
+Developer: Sudipto Ghosh Turjo\
+Researcher: Md. Nazmul Islam Hridoy\
 
 ## More information
 
